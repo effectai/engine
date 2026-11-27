@@ -21,3 +21,8 @@ target
 
 /idls
 /modules/*/**/@generated
+
+# DAO notes, kept local for now. apps/dao/setup.md is tracked.
+/apps/dao/README.md
+/modules/stake-voter/README.md
+/docs/dao/README.md

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "display": "@effectai/stake-voter",
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false
+  },
+  "include": ["clients/js", "scripts", "tests"],
+  "exclude": ["node_modules", "dist", "scripts/generate-clients.ts"]
+}

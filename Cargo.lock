@@ -961,6 +961,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "effect-stake-voter"
+version = "0.1.0"
+dependencies = [
+ "anchor-id-injector",
+ "anchor-lang",
+ "anchor-spl",
+ "effect-common",
+]
+
+[[package]]
 name = "effect-staking"
 version = "0.1.0"
 dependencies = [

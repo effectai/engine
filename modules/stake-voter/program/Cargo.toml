@@ -1,0 +1,25 @@
+[package]
+name = "effect-stake-voter"
+version = "0.1.0"
+description = "Effect stake voter plugin for SPL Governance."
+edition = "2021"
+homepage = "https://effect.ai/"
+authors = ["effect"]
+license = "MIT"
+keywords = ["solana", "effect", "governance", "voting", "anchor"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "effect_stake_voter"
+
+[features]
+default = []
+no-entrypoint = []
+cpi = ["no-entrypoint"]
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+anchor-spl = "0.31.1"
+effect-common = { path = "../../../core/program" }
+anchor-id-injector = { path = "../../../tools/crates/anchor-id-injector" }
