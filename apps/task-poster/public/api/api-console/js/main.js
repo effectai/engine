@@ -573,12 +573,29 @@ function downloadCsvTemplate() {
 // ------------------------------------------------------------------ jobs
 function jobStatusPill(job) {
   const outstanding = job.tasks.queued + job.tasks.active;
+
+  if (job.status === "cancelled" && job.tasks.active > 0)
+    return { label: "cancelling", html: `<span class="pill pill-warn">cancelling</span>` };
   if (job.status !== "active") return { label: job.status, html: `<span class="pill pill-danger">${esc(job.status)}</span>` };
   if (outstanding === 0) return { label: "done", html: `<span class="pill pill-ok">done</span>` };
   return { label: "active", html: `<span class="pill pill-warn">active</span>` };
 }
 
+// Cancelled tasks count towards the total so a job with one cancelled task
+// reads "9 / 10 complete", not "9 / 9"
+function completion(tasks) {
+  const done = tasks.completed;
+  const totalTasks = tasks.queued + tasks.active + tasks.completed + tasks.cancelled;
+  return { done, totalTasks, percent: totalTasks ? Math.round((done / totalTasks) * 100) : 0 };
+}
+const cancelledNote = (tasks) => tasks.cancelled > 0 ? ` · ${tasks.cancelled} cancelled` : "";
+const taskCountsCell = (tasks) => `${tasks.queued} / ${tasks.active} / ${tasks.completed} / ${tasks.cancelled}`;
+
 const isRunning = (job) => jobStatusPill(job).label === "active" && (job.tasks.queued + job.tasks.active) > 0;
+
+// if task isn't cancelled for some reason, we can try to cancel it again to stop the remaining tasks
+const hasTasksOut = (job) => job.status === "cancelled" && job.tasks.active > 0;
+const canCancel = (job) => isRunning(job) || hasTasksOut(job);
 
 const JOBS_PAGE_SIZES = [5, 10, 25];
 const JOBS_PAGE_SIZE_KEY = "effect-console-jobs-page-size";
@@ -623,12 +640,13 @@ function groupJobs(jobs) {
 const sumEffect = (values) => Number(values.reduce((total, value) => total + Number(value), 0).toFixed(6));
 
 function groupTotals(group) {
-  const tasks = { queued: 0, active: 0, completed: 0, failed: 0 };
+  const tasks = { queued: 0, active: 0, completed: 0, cancelled: 0, failed: 0 };
 
   for (const job of group.members) {
     tasks.queued += job.tasks.queued;
     tasks.active += job.tasks.active;
     tasks.completed += job.tasks.completed;
+    tasks.cancelled += job.tasks.cancelled;
     tasks.failed += job.tasks.failed;
   }
   const pick = (field) => sumEffect(group.members.map((job) => job.credits[field]));
@@ -660,9 +678,9 @@ function jobRowHtml(job, { member = false } = {}) {
   const row = `<tr class="job-row${member ? " batch-member" : ""}${openJobId === job.id ? " open" : ""}" data-job="${job.id}">
       <td>${title}</td>
       <td>${status.html}</td>
-      <td class="mono">${job.tasks.queued} / ${job.tasks.active} / ${job.tasks.completed}</td>
+      <td class="mono">${taskCountsCell(job.tasks)}</td>
       <td class="mono">${esc(job.credits.consumed)} / ${esc(job.credits.remaining)}</td>
-      <td>${isRunning(job) ? `<button class="btn-danger btn-sm" data-cancel="${job.id}">Cancel</button>` : ""}</td></tr>`;
+      <td>${canCancel(job) ? `<button class="btn-danger btn-sm" data-cancel="${job.id}">${hasTasksOut(job) ? "Cancel again" : "Cancel"}</button>` : ""}</td></tr>`;
   const detail = openJobId === job.id
     ? `<tr class="job-detail${member ? " batch-member" : ""}"><td colspan="5"><div class="job-detail-inner" id="detail-${job.id}"><span class="muted">Loading…</span></div></td></tr>`
     : "";
@@ -685,19 +703,17 @@ function batchGroupHtml(group) {
         <div class="muted" style="font-size:.72rem;padding-left:1.1rem">${esc(templateNameFor(group.members[0]))} · ${workersPerJob} workers each</div>
       </td>
       <td>${status.html}</td>
-      <td class="mono">${totals.tasks.queued} / ${totals.tasks.active} / ${totals.tasks.completed}</td>
+      <td class="mono">${taskCountsCell(totals.tasks)}</td>
       <td class="mono">${totals.credits.consumed} / ${totals.credits.remaining}</td>
-      <td>${group.members.some(isRunning) ? `<button class="btn-danger btn-sm" data-cancel-batch="${group.id}">Cancel all</button>` : ""}</td></tr>`;
+      <td>${group.members.some(canCancel) ? `<button class="btn-danger btn-sm" data-cancel-batch="${group.id}">${group.members.some(hasTasksOut) ? "Cancel again" : "Cancel all"}</button>` : ""}</td></tr>`;
 
   if (!open) return header;
 
-  const done = totals.tasks.completed;
-  const totalTasks = totals.tasks.queued + totals.tasks.active + totals.tasks.completed;
-  const percent = totalTasks ? Math.round((done / totalTasks) * 100) : 0;
+  const { done, totalTasks, percent } = completion(totals.tasks);
   const summary = `<tr class="job-detail batch-summary"><td colspan="5"><div class="job-detail-inner">
       <div class="kk muted" style="font-size:.72rem;margin-bottom:.25rem">Survey completion (all jobs)</div>
       <div class="progress"><div class="progress-fill" style="width:${percent}%"></div></div>
-      <div class="muted" style="font-size:.78rem;margin:.3rem 0">${done} / ${totalTasks} tasks complete (${percent}%) across ${group.members.length} jobs</div>
+      <div class="muted" style="font-size:.78rem;margin:.3rem 0">${done} / ${totalTasks} tasks complete (${percent}%)${cancelledNote(totals.tasks)} across ${group.members.length} jobs</div>
       <div class="credit-grid">
         <div class="credit-cell"><div class="n">${totals.credits.reserved}</div><div class="l">Reserved</div></div>
         <div class="credit-cell"><div class="n">${totals.credits.consumed}</div><div class="l">Consumed</div></div>
@@ -798,9 +814,7 @@ async function renderJobDetail(jobId) {
   const container = byId("detail-" + jobId);
   if (!job || !container) return;
   const template = templates.find((entry) => entry.templateId === job.templateId);
-  const done = job.tasks.completed;
-  const totalTasks = job.tasks.queued + job.tasks.active + job.tasks.completed;
-  const percent = totalTasks ? Math.round((done / totalTasks) * 100) : 0;
+  const { done, totalTasks, percent } = completion(job.tasks);
 
   const displayName = job.batch ? `${job.name} · ${memberLabel(job)}` : job.name;
   container.innerHTML =
@@ -812,7 +826,7 @@ async function renderJobDetail(jobId) {
      </div>
      <div class="kk muted" style="font-size:.72rem;margin-bottom:.25rem">Task completion</div>
      <div class="progress"><div class="progress-fill" style="width:${percent}%"></div></div>
-     <div class="muted" style="font-size:.78rem;margin:.3rem 0 .3rem">${done} / ${totalTasks} tasks complete (${percent}%)</div>
+     <div class="muted" style="font-size:.78rem;margin:.3rem 0 .3rem">${done} / ${totalTasks} tasks complete (${percent}%)${cancelledNote(job.tasks)}</div>
      <div class="credit-grid">
        <div class="credit-cell"><div class="n">${esc(job.credits.reserved)}</div><div class="l">Reserved</div></div>
        <div class="credit-cell"><div class="n">${esc(job.credits.consumed)}</div><div class="l">Consumed</div></div>
@@ -823,7 +837,8 @@ async function renderJobDetail(jobId) {
      <div class="row" style="margin-top:.7rem">
        <button class="btn-ghost btn-sm" data-results="${jobId}" data-name="${esc(displayName)}">View all results</button>
        <button class="btn-ghost btn-sm" data-download="${jobId}">↓ Download CSV</button>
-       ${isRunning(job) ? `<button class="btn-danger btn-sm" data-cancel="${jobId}">Cancel job</button>` : ""}
+       ${job.tasks.cancelled > 0 ? `<button class="btn-ghost btn-sm" data-download-cancelled="${jobId}">↓ Cancelled tasks CSV</button>` : ""}
+       ${canCancel(job) ? `<button class="btn-danger btn-sm" data-cancel="${jobId}">${hasTasksOut(job) ? "Cancel again" : "Cancel job"}</button>` : ""}
      </div>`;
 
   try {
@@ -857,21 +872,37 @@ async function cancelJob(jobId) {
 async function cancelBatch(batchId) {
   const group = jobGroups.find((entry) => entry.id === batchId);
   if (!group) return;
-  const running = group.members.filter(isRunning);
+  const running = group.members.filter(canCancel);
   if (!running.length) return;
-  if (!confirm(`Cancel this survey? ${running.length} of ${group.members.length} jobs are still running; their unfinished tasks are refunded.`)) return;
+  if (!confirm(`Cancel this survey? ${running.length} of ${group.members.length} jobs still have tasks out; their unfinished tasks are refunded.`)) return;
 
   const failures = [];
   for (const job of running) {
     try { await api(`/jobs/${job.id}/cancel`, { method: "POST" }); }
-    catch (error) { failures.push(`${memberLabel(job)}: ${error.message}`); }
+    catch (error) { failures.push(error); }
   }
   await Promise.all([loadAccount(), loadJobs()]);
   await loadOverview();
-  if (failures.length)
-    showMsg(byId("jobs-msg"), `Cancelled ${running.length - failures.length} of ${running.length} jobs. Failed: ${failures.join("; ")}`, "err");
-  else
+
+  if (!failures.length) {
     showMsg(byId("jobs-msg"), `Cancelled ${running.length} job(s); unfinished tasks were refunded.`, "ok");
+    return;
+  }
+
+  // Every job of a survey fails the same way, so say it once with a count
+  // rather than repeating the same sentence per job.
+  const sentences = [`Cancelled ${running.length - failures.length} of ${running.length} jobs.`];
+  const offline = failures.filter((error) => error.code === "network_unavailable").length;
+  if (offline)
+    sentences.push(`${offline} could not reach the worker network, so their queued tasks were refunded but tasks workers already have were not withdrawn. Cancel the survey again in a few minutes.`);
+
+  const otherReasons = new Map();
+  for (const error of failures.filter((error) => error.code !== "network_unavailable"))
+    otherReasons.set(error.message, (otherReasons.get(error.message) || 0) + 1);
+  for (const [message, count] of otherReasons)
+    sentences.push(count > 1 ? `${count} failed: ${message}` : message);
+
+  showMsg(byId("jobs-msg"), sentences.join(" "), "err");
 }
 
 async function loadOverview() {
@@ -1269,6 +1300,12 @@ async function downloadCsv(jobId) {
   } catch (error) { showMsg(byId("jobs-msg"), `Download failed: ${error.message}`, "err"); }
 }
 
+async function downloadCancelledCsv(jobId) {
+  try {
+    triggerDownload(await fetchResultsCsv(jobId, "cancelled"), `job-${jobId}-cancelled.csv`);
+  } catch (error) { showMsg(byId("jobs-msg"), `Download failed: ${error.message}`, "err"); }
+}
+
 // One file for the whole survey
 async function downloadBatchCsv(batchId) {
   const group = jobGroups.find((entry) => entry.id === batchId);
@@ -1399,6 +1436,7 @@ byId("jobs-body").addEventListener("click", (event) => {
   if (data.results) { event.stopPropagation(); openResults(data.results, data.name); return; }
   if (data.batchResults) { event.stopPropagation(); openBatchResults(data.batchResults); return; }
   if (data.download) { event.stopPropagation(); downloadCsv(data.download); return; }
+  if (data.downloadCancelled) { event.stopPropagation(); downloadCancelledCsv(data.downloadCancelled); return; }
   if (data.batchDownload) { event.stopPropagation(); downloadBatchCsv(data.batchDownload); return; }  const row = event.target.closest(".job-row");
   if (!row) return;
   if (row.dataset.batch) toggleBatch(row.dataset.batch);
