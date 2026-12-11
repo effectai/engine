@@ -37,8 +37,9 @@ export async function api(path, { method = "GET", body, auth = true } = {}) {
   return data;
 }
 
-export async function fetchResultsCsv(jobId) {
-  const response = await fetch(`${API_BASE}/jobs/${jobId}/results?format=csv`, {
+// status "cancelled" downloads the tasks that ended without a submission
+export async function fetchResultsCsv(jobId, status = "completed") {
+  const response = await fetch(`${API_BASE}/jobs/${jobId}/results?format=csv&status=${status}`, {
     headers: { Authorization: "Bearer " + apiKey },
   });
 

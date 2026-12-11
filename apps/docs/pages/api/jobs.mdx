@@ -338,9 +338,14 @@ job = res.json()
 `status` is either `"active"` or `"cancelled"`. There is no `"completed"`
 status: a job is done when `tasks.queued + tasks.active === 0`.
 
-`tasks.cancelled` counts tasks retired by [cancelling the job](#cancel-a-job);
-`tasks.failed` counts tasks that could not be posted to the network. Neither
-ever gets a submission, and both are refunded.
+`tasks.cancelled` counts tasks that were withdrawn before any worker submitted
+them, for example by [cancelling the job](#cancel-a-job). `tasks.failed`
+counts tasks that could not be posted to the network. Neither ever gets a
+submission, so you never pay for them. Their credits stay reserved in
+`credits.remaining` until the job is cancelled, which refunds them.
+
+To see which inputs the cancelled tasks held, list them with
+[`?status=cancelled`](#cancelled-tasks) on the results endpoint.
 :::
 
 ---
@@ -605,6 +610,13 @@ is_done = job['tasks']['queued'] + job['tasks']['active'] == 0
 
 Returns completed task results, newest first. Available as JSON (default) or CSV download.
 
+| Query parameter | Default | Description |
+|---|---|---|
+| `limit` | `100` | Rows per page (max `1000`) |
+| `offset` | `0` | Rows to skip |
+| `format` | `json` | `csv` returns a CSV download instead of JSON |
+| `status` | `completed` | `cancelled` lists the [cancelled tasks](#cancelled-tasks) instead of results |
+
 ### JSON results
 
 :::code-group
@@ -718,6 +730,67 @@ spreadsheet formula injection when the file is opened in Excel or Google
 Sheets.
 :::
 
+### Cancelled tasks
+
+`GET /v1/jobs/:id/results?status=cancelled`
+
+Lists the tasks counted in `tasks.cancelled`, newest first, with the input
+each one was created from. Use it to find the rows that never got an answer,
+for example to post them again in a new job. Paging and `format=csv` work the
+same way as for results.
+
+:::code-group
+
+```bash [curl]
+curl -s "https://api.effect.ai/v1/jobs/JOB_ID/results?status=cancelled" \
+  -H "Authorization: Bearer eff_live_YOUR_KEY"
+```
+
+```js [JavaScript]
+const res = await fetch(
+  'https://api.effect.ai/v1/jobs/JOB_ID/results?status=cancelled',
+  { headers: { Authorization: 'Bearer eff_live_YOUR_KEY' } }
+)
+const { results, total } = await res.json()
+```
+
+```python [Python]
+import requests
+
+res = requests.get(
+    'https://api.effect.ai/v1/jobs/JOB_ID/results',
+    headers={'Authorization': 'Bearer eff_live_YOUR_KEY'},
+    params={'status': 'cancelled'}
+)
+data = res.json()
+```
+
+:::
+
+**Response `200`**
+
+```json
+{
+  "jobId": "01JQKX3Z8VFNWRB2TGHM4Y5P6B",
+  "count": 1,
+  "total": 1,
+  "limit": 100,
+  "offset": 0,
+  "results": [
+    {
+      "taskId": "01JQKX3Z8VFNWRB2TGHM4Y5P6E",
+      "input": {
+        "product": "Gadget C",
+        "question": "Is this good?"
+      }
+    }
+  ]
+}
+```
+
+Cancelled tasks have no `submittedAt`, `worker` or `result`, since nobody
+submitted them. With `format=csv` the columns are `taskId` and `input`.
+
 ---
 
 ## Cancel a job
@@ -737,7 +810,8 @@ handed to the next worker, and you are refunded for it at that point. Such
 tasks stay in `tasks.active` until they resolve one way or the other, so a
 cancelled job can keep a non-zero `tasks.active` and `credits.remaining` for
 up to the job's `timeLimitSeconds`. Everything retired lands in
-`tasks.cancelled`.
+`tasks.cancelled`, and you can list those tasks with
+[`?status=cancelled`](#cancelled-tasks).
 
 This is idempotent, so cancelling an already-cancelled job returns `200`.
 

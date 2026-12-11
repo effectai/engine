@@ -14,6 +14,8 @@ import {
   type Job,
   cancelJob,
   computeJobCredits,
+  listCancelledTasks,
+  listCompletedResults,
   writeJob,
 } from "./jobs.js";
 import { credit, debit, getBalance, listLedgerEntries } from "./ledger.js";
@@ -286,5 +288,44 @@ describe("cancelJob", () => {
     expect(third.refundedLamports).toBe(second.refundedLamports);
     expect(cancelTasks).toHaveBeenCalledTimes(2); // no active ids left
     expect(await refundEntries(job.accountId)).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------- result listing
+
+describe("listCancelledTasks", () => {
+  it("lists each cancelled task with its input, separate from completed results", async () => {
+    const job = await createJob(5);
+    const cancelledIds = await moveFromQueue(job, "cancelled", 2);
+    await moveFromQueue(job, "done", 1);
+
+    const page = { limit: 100, offset: 0 };
+    const { total, tasks } = await listCancelledTasks(job, page);
+
+    expect(total).toBe(2);
+    expect(tasks.map((task) => task.taskId).sort()).toEqual(
+      [...cancelledIds].sort(),
+    );
+    for (const task of tasks) {
+      expect(task.input).toMatchObject({ x: expect.stringMatching(/^row\d$/) });
+      expect(task.input).not.toHaveProperty("__effectApproved");
+    }
+
+    const completed = await listCompletedResults(job, page);
+    expect(completed.total).toBe(1);
+    expect(completed.results[0].taskId).not.toBe(cancelledIds[0]);
+  });
+
+  it("pages through cancelled tasks", async () => {
+    const job = await createJob(3);
+    await moveFromQueue(job, "cancelled", 3);
+
+    const first = await listCancelledTasks(job, { limit: 2, offset: 0 });
+    const second = await listCancelledTasks(job, { limit: 2, offset: 2 });
+
+    expect(first.total).toBe(3);
+    expect(first.tasks).toHaveLength(2);
+    expect(second.tasks).toHaveLength(1);
+    expect(new Set([...first.tasks, ...second.tasks].map((task) => task.taskId)).size).toBe(3);
   });
 });

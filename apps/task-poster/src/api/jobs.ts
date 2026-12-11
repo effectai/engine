@@ -614,6 +614,76 @@ const csvCell = (value: unknown): string => {
   return `"${cell.replace(/"/g, '""')}"`;
 };
 
+// The requestor's own input for a task, as stored when it was queued
+const taskInput = async (taskId: string): Promise<unknown> => {
+  const taskRecord = await db.get<Task>(["task", taskId]);
+
+  let input: unknown = {};
+  try {
+    if (taskRecord?.data?.templateData)
+      input = JSON.parse(taskRecord.data.templateData);
+  } catch {
+    // leave input as {}
+  }
+  // hide the poster-injected trust flag from the requestor's results
+  if (input && typeof input === "object")
+    delete (input as Record<string, unknown>).__effectApproved;
+  return input;
+};
+
+// One page of task ids from a fetcher bucket, newest first, plus its size
+const pageOfBucket = async (
+  job: Job,
+  bucket: "done" | "cancelled",
+  { limit, offset }: { limit: number; offset: number },
+) => {
+  const keyBase = ["fetcher", job.datasetId, job.fetcherIndex, bucket];
+  const entries = (
+    await db.listAll<boolean>([...keyBase, {}], offset + limit, true)
+  ).slice(offset);
+  return {
+    total: db.count([...keyBase, {}]),
+    taskIds: entries.map((entry) => entry.key[4] as string),
+  };
+};
+
+export const listCompletedResults = async (
+  job: Job,
+  page: { limit: number; offset: number },
+) => {
+  const { total, taskIds } = await pageOfBucket(job, "done", page);
+  const results = await Promise.all(
+    taskIds.map(async (taskId) => {
+      const resultRecord = await db.get<{
+        timestamp: number;
+        result: string;
+        submissionByPeer: string;
+      }>(["task-result", taskId]);
+      return {
+        taskId,
+        submittedAt: resultRecord?.data?.timestamp,
+        worker: resultRecord?.data?.submissionByPeer,
+        input: await taskInput(taskId),
+        result: resultRecord?.data?.result,
+      };
+    }),
+  );
+  return { total, results };
+};
+
+// Tasks that ended without a submission, so the requestor can tell which
+// inputs never got an answer
+export const listCancelledTasks = async (
+  job: Job,
+  page: { limit: number; offset: number },
+) => {
+  const { total, taskIds } = await pageOfBucket(job, "cancelled", page);
+  const tasks = await Promise.all(
+    taskIds.map(async (taskId) => ({ taskId, input: await taskInput(taskId) })),
+  );
+  return { total, tasks };
+};
+
 // ------------------------------------------------------------------ routes
 
 export const addJobApiRoutes = (app: Router): void => {
@@ -877,7 +947,8 @@ export const addJobApiRoutes = (app: Router): void => {
     }),
   );
 
-  // Completed results, scoped to the owner. `?format=csv` for a CSV download.
+  // Results, scoped to the owner. `?status=cancelled` lists the tasks that
+  // ended without a submission instead, `?format=csv` for a CSV download.
   app.get(
     "/v1/jobs/:id/results",
     requireApiKey,
@@ -886,48 +957,45 @@ export const addJobApiRoutes = (app: Router): void => {
       const job = await getJob(account.id, req.params.id);
       if (!job) return apiError(res, 404, "not_found", "Job not found.");
 
-      const { limit, offset } = parsePagination(req.query);
+      const status = req.query.status ?? "completed";
+      if (status !== "completed" && status !== "cancelled")
+        return apiError(
+          res,
+          400,
+          "invalid_request",
+          'status must be "completed" or "cancelled".',
+        );
 
-      const doneKeys = (
-        await db.listAll<boolean>(
-          ["fetcher", job.datasetId, job.fetcherIndex, "done", {}],
-          offset + limit,
-          true,
-        )
-      ).slice(offset);
+      const page = parsePagination(req.query);
+      const asCsv = req.query.format === "csv";
 
-      const results = await Promise.all(
-        doneKeys.map(async (entry) => {
-          const taskId = entry.key[4] as string;
-          const resultRecord = await db.get<{
-            timestamp: number;
-            result: string;
-            submissionByPeer: string;
-          }>(["task-result", taskId]);
-          const taskRecord = await db.get<Task>(["task", taskId]);
+      if (status === "cancelled") {
+        const { total, tasks } = await listCancelledTasks(job, page);
+        if (asCsv) {
+          res.setHeader("Content-Type", "text/csv");
+          res.setHeader(
+            "Content-Disposition",
+            `attachment; filename="job-${job.id}-cancelled.csv"`,
+          );
+          res.write("taskId,input\n");
+          for (const row of tasks)
+            res.write(
+              [csvCell(row.taskId), csvCell(JSON.stringify(row.input))].join(",") + "\n",
+            );
+          return res.end();
+        }
+        return apiJson(res, {
+          jobId: job.id,
+          count: tasks.length, // rows in this page
+          total, // all cancelled tasks
+          ...page,
+          results: tasks,
+        });
+      }
 
-          let input: unknown = {};
-          try {
-            if (taskRecord?.data?.templateData)
-              input = JSON.parse(taskRecord.data.templateData);
-          } catch {
-            // leave input as {}
-          }
-          // hide the poster-injected trust flag from the requestor's results
-          if (input && typeof input === "object")
-            delete (input as Record<string, unknown>).__effectApproved;
+      const { total, results } = await listCompletedResults(job, page);
 
-          return {
-            taskId,
-            submittedAt: resultRecord?.data?.timestamp,
-            worker: resultRecord?.data?.submissionByPeer,
-            input,
-            result: resultRecord?.data?.result,
-          };
-        }),
-      );
-
-      if (req.query.format === "csv") {
+      if (asCsv) {
         res.setHeader("Content-Type", "text/csv");
         res.setHeader(
           "Content-Disposition",
@@ -955,9 +1023,8 @@ export const addJobApiRoutes = (app: Router): void => {
       return apiJson(res, {
         jobId: job.id,
         count: results.length, // rows in this page
-        total: db.count(["fetcher", job.datasetId, job.fetcherIndex, "done", {}]), // all completed results
-        limit,
-        offset,
+        total, // all completed results
+        ...page,
         results,
       });
     }),
