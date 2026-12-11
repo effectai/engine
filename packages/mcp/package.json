@@ -1,0 +1,33 @@
+{
+  "name": "@effectai/mcp",
+  "version": "0.1.2",
+  "description": "MCP server that lets AI agents post microtask jobs to the Effect AI network via the Requestor API",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "effect-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc && node --env-file-if-exists=.env dist/index.js",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "mcp",
+    "effect-ai",
+    "human-in-the-loop",
+    "microtasks"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.13.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.13",
+    "typescript": "5.7.2"
+  }
+}
