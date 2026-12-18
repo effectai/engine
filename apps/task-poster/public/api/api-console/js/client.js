@@ -27,6 +27,8 @@ export async function api(path, { method = "GET", body, auth = true } = {}) {
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!response.ok) {
     const error = new Error((data && data.error && data.error.message) || response.status + " " + response.statusText);
+    // Lets caller group failures by kind instead of by message text
+    error.code = (data && data.error && data.error.code) || "http_error";
     // Kept so you can read a partial result off a failed call
     // e.g. how many jobs /jobs/bulk managed to create before it stopped
     error.data = data;
@@ -35,8 +37,9 @@ export async function api(path, { method = "GET", body, auth = true } = {}) {
   return data;
 }
 
-export async function fetchResultsCsv(jobId) {
-  const response = await fetch(`${API_BASE}/jobs/${jobId}/results?format=csv`, {
+// status "cancelled" downloads the tasks that ended without a submission
+export async function fetchResultsCsv(jobId, status = "completed") {
+  const response = await fetch(`${API_BASE}/jobs/${jobId}/results?format=csv&status=${status}`, {
     headers: { Authorization: "Bearer " + apiKey },
   });
 
